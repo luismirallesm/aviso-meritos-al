@@ -107,6 +107,9 @@ def send_mail(subject, body, attachments=()):
 
 
 def main():
+    if not os.environ.get("SMTP_USER") or not os.environ.get("SMTP_PASS"):
+        print("[aviso] Faltan los secrets SMTP_USER / SMTP_PASS. Añádelos en Settings → Secrets → Actions.")
+        return 0
     files, reached = list_files()
     print(f"[info] Archivos encontrados ({len(files)}): {sorted(files)}")
 
