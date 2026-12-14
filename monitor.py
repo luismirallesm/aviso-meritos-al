@@ -28,16 +28,12 @@ PAGE_URL = (
     + "/es/web/rrhh-educacion/actas-de-tribunales-de-oposiciones-docentes?viewUrl163373550="
     + FOLDER
 )
-SOURCES = [BASE + FOLDER, PAGE_URL]
-# Nombres probables del acta de méritos, se comprueban directamente por si el listado falla
-CANDIDATES = [
-    "ActaMeritsProvisional.pdf",
-    "ActaMeritsDefinitiva.pdf",
-    "ActaMerits.pdf",
-    "ActaFinalFaseConcurs.pdf",
-]
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
-FILE_RE = re.compile(re.escape(FOLDER) + r"([^\"'&<>\s?#/]+\.[A-Za-z0-9]{2,5})", re.I)
+# Listado tipo Apache: <a href="Archivo.pdf">Archivo.pdf</a></td><td class="indexcollastmod">2026-12-10 09:43
+ROW_RE = re.compile(
+    r'class="indexcolname"><a href="([^"?/]+)">.*?class="indexcollastmod">\s*([^<]*?)\s*</td>',
+    re.I | re.S,
+)
 
 session = requests.Session()
 session.headers.update(
@@ -63,26 +59,16 @@ def get(url, **kw):
 
 
 def list_files():
-    found = set()
-    reached = False
-    for url in SOURCES:
-        r = get(url)
-        if r is None or r.status_code != 200:
-            print(f"[aviso] {url} -> {getattr(r, 'status_code', 'sin respuesta')}")
-            continue
-        reached = True
-        html = urllib.parse.unquote(r.text)
-        for m in FILE_RE.finditer(html):
-            found.add(m.group(1))
-    for name in CANDIDATES:
-        r = get(BASE + FOLDER + name, stream=True)
-        if r is not None:
-            ctype = r.headers.get("Content-Type", "")
-            if r.status_code == 200 and "html" not in ctype.lower():
-                found.add(name)
-                reached = True
-            r.close()
-    return found, reached
+    """Devuelve ({archivo: fecha_modificacion}, alcanzado)."""
+    r = get(BASE + FOLDER)
+    if r is None or r.status_code != 200:
+        print(f"[aviso] Listado -> {getattr(r, 'status_code', 'sin respuesta')}")
+        return {}, False
+    r.encoding = r.encoding or "iso-8859-1"
+    files = {}
+    for name, mod in ROW_RE.findall(r.text):
+        files[urllib.parse.unquote(name)] = mod.strip()
+    return files, True
 
 
 def send_mail(subject, body, attachments=()):
@@ -111,7 +97,9 @@ def main():
         print("[aviso] Faltan los secrets SMTP_USER / SMTP_PASS. Añádelos en Settings → Secrets → Actions.")
         return 0
     files, reached = list_files()
-    print(f"[info] Archivos encontrados ({len(files)}): {sorted(files)}")
+    print(f"[info] Archivos encontrados ({len(files)}):")
+    for n, m in sorted(files.items(), key=lambda x: x[1], reverse=True):
+        print(f"   {m}  {n}")
 
     if not reached:
         print("[aviso] La web no respondió en este intento; se reintentará en la próxima ejecución.")
@@ -121,39 +109,46 @@ def main():
         return 1  # el fallo hace que GitHub te avise por correo
 
     first_run = not os.path.exists(STATE_FILE)
-    old = set()
+    old = {}
     if not first_run:
         with open(STATE_FILE, encoding="utf-8") as f:
-            old = set(json.load(f).get("files", []))
+            old = json.load(f).get("files", {})
+            if isinstance(old, list):  # formato antiguo
+                old = {n: "" for n in old}
 
-    new = sorted(files - old)
+    new = sorted(n for n in files if n not in old)
+    updated = sorted(n for n in files if n in old and old[n] and files[n] != old[n])
+    changed = new + updated
 
     if first_run:
         send_mail(
             "✅ Vigilancia activada – Tribunal AL A2",
-            "La vigilancia está funcionando. Te avisaré en cuanto aparezca un documento nuevo.\n\n"
-            "Documentos publicados ahora mismo:\n- " + "\n- ".join(sorted(files))
+            "La vigilancia está funcionando. Solo te escribiré cuando aparezca o se actualice un documento.\n\n"
+            "Documentos publicados ahora mismo:\n"
+            + "\n".join(f"- {n} ({m})" for n, m in sorted(files.items(), key=lambda x: x[1], reverse=True))
             + f"\n\nPágina: {PAGE_URL}",
         )
-    elif new:
+    elif changed:
         attachments = []
-        for name in new:
-            url = BASE + FOLDER + urllib.parse.quote(name)
-            r = get(url)
-            if r is not None and r.status_code == 200 and name.lower().endswith(".pdf"):
-                attachments.append((name, r.content))
+        for name in changed:
+            if name.lower().endswith(".pdf"):
+                r = get(BASE + FOLDER + urllib.parse.quote(name))
+                if r is not None and r.status_code == 200:
+                    attachments.append((name, r.content))
+        lines = [f"- NUEVO: {n} ({files[n]})\n  {BASE + FOLDER + urllib.parse.quote(n)}" for n in new]
+        lines += [f"- ACTUALIZADO: {n} ({files[n]})\n  {BASE + FOLDER + urllib.parse.quote(n)}" for n in updated]
         send_mail(
-            "🔔 NUEVO documento en el Tribunal AL A2: " + ", ".join(new),
-            "Se ha publicado:\n- "
-            + "\n- ".join(f"{n}\n  {BASE + FOLDER + urllib.parse.quote(n)}" for n in new)
+            "🔔 Tribunal AL A2: " + ", ".join(changed),
+            "Hay cambios en la carpeta del tribunal:\n\n" + "\n".join(lines)
             + f"\n\nPágina del tribunal: {PAGE_URL}\n\n(Los PDF van adjuntos si se han podido descargar.)",
             attachments,
         )
     else:
         print("[info] Sin cambios.")
 
+    merged = {**old, **files}
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"files": sorted(files | old)}, f, ensure_ascii=False, indent=2)
+        json.dump({"files": merged}, f, ensure_ascii=False, indent=2)
     return 0
 
 
