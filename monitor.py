@@ -28,7 +28,16 @@ PAGE_URL = (
     + "/es/web/rrhh-educacion/actas-de-tribunales-de-oposiciones-docentes?viewUrl163373550="
     + FOLDER
 )
-STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+# Se pueden cambiar por variables de entorno (lo usa la web de pruebas)
+LISTING_URL = os.environ.get("LISTING_URL", BASE + FOLDER)   # página con el listado
+FILES_URL = os.environ.get("FILES_URL", BASE + FOLDER)       # prefijo para descargar cada archivo
+CACHE_BUST = os.environ.get("CACHE_BUST") == "1"
+SUBJECT_PREFIX = os.environ.get("SUBJECT_PREFIX", "")
+if "LISTING_URL" in os.environ:
+    PAGE_URL = LISTING_URL
+STATE_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.environ.get("STATE_FILE", "state.json")
+)
 # Listado tipo Apache: <a href="Archivo.pdf">Archivo.pdf</a></td><td class="indexcollastmod">2026-12-10 09:43
 ROW_RE = re.compile(
     r'class="indexcolname"><a href="([^"?/]+)">.*?class="indexcollastmod">\s*([^<]*?)\s*</td>',
@@ -60,7 +69,8 @@ def get(url, **kw):
 
 def list_files():
     """Devuelve ({archivo: fecha_modificacion}, alcanzado)."""
-    r = get(BASE + FOLDER)
+    url = LISTING_URL + (f"?t={int(time.time())}" if CACHE_BUST else "")
+    r = get(url)
     if r is None or r.status_code != 200:
         print(f"[aviso] Listado -> {getattr(r, 'status_code', 'sin respuesta')}")
         return {}, False
@@ -81,7 +91,7 @@ def send_mail(subject, body, attachments=()):
     msg = EmailMessage()
     msg["From"] = user
     msg["To"] = ", ".join(to)
-    msg["Subject"] = subject
+    msg["Subject"] = SUBJECT_PREFIX + subject
     msg.set_content(body)
     for name, data in attachments:
         msg.add_attachment(data, maintype="application", subtype="pdf", filename=name)
@@ -132,11 +142,11 @@ def main():
         attachments = []
         for name in changed:
             if name.lower().endswith(".pdf"):
-                r = get(BASE + FOLDER + urllib.parse.quote(name))
+                r = get(FILES_URL + urllib.parse.quote(name))
                 if r is not None and r.status_code == 200:
                     attachments.append((name, r.content))
-        lines = [f"- NUEVO: {n} ({files[n]})\n  {BASE + FOLDER + urllib.parse.quote(n)}" for n in new]
-        lines += [f"- ACTUALIZADO: {n} ({files[n]})\n  {BASE + FOLDER + urllib.parse.quote(n)}" for n in updated]
+        lines = [f"- NUEVO: {n} ({files[n]})\n  {FILES_URL + urllib.parse.quote(n)}" for n in new]
+        lines += [f"- ACTUALIZADO: {n} ({files[n]})\n  {FILES_URL + urllib.parse.quote(n)}" for n in updated]
         send_mail(
             "🔔 Tribunal AL A2: " + ", ".join(changed),
             "Hay cambios en la carpeta del tribunal:\n\n" + "\n".join(lines)

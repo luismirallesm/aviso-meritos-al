@@ -1,0 +1,55 @@
+name: Prueba con web simulada
+
+# Igual que el aviso real, pero vigila web-pruebas/ de este mismo repo
+# y guarda su estado aparte (state-prueba.json). Los correos llevan [PRUEBA].
+on:
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: "Cuántos minutos vigilar (revisa cada 5)"
+        default: "20"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prueba
+  cancel-in-progress: false
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Vigilar la web de pruebas
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          TZ: Europe/Madrid
+          LISTING_URL: https://raw.githubusercontent.com/${{ github.repository }}/main/web-pruebas/index.html
+          FILES_URL: https://raw.githubusercontent.com/${{ github.repository }}/main/web-pruebas/
+          CACHE_BUST: "1"
+          STATE_FILE: state-prueba.json
+          SUBJECT_PREFIX: "[PRUEBA] "
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          FIN=$(( $(date +%s) + ${{ inputs.minutos }} * 60 ))
+          while [ "$(date +%s)" -lt "$FIN" ]; do
+            echo "=== Revisión $(date '+%d/%m %H:%M:%S') ==="
+            python monitor.py || echo "La revisión ha fallado."
+            git add state-prueba.json 2>/dev/null || true
+            if ! git diff --cached --quiet; then
+              git commit -qm "Estado de prueba [skip ci]"
+              git pull --rebase -q || true
+              git push -q || true
+            fi
+            sleep $(( 300 - $(date +%s) % 300 ))
+          done
+          echo "Fin de la prueba."
