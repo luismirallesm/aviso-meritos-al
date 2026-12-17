@@ -1,21 +1,27 @@
 name: Aviso méritos AL A2
 
+# GitHub retrasa (o se salta) mucho los cron de cada 5 minutos.
+# Por eso se lanza UNA vez por la mañana y el propio trabajo se queda
+# revisando la web cada 5 minutos hasta las 14:00 (hora de Madrid).
 on:
   schedule:
-    - cron: "*/5 * * * *"   # cada 5 minutos (GitHub a veces lo retrasa un poco)
-  workflow_dispatch:         # botón para lanzarlo a mano y probar
+    # Horas en UTC. 6:30 y 6:50 UTC = 7:30 y 7:50 en Madrid (horario de invierno).
+    # El segundo es de respaldo por si GitHub retrasa o se salta el primero.
+    - cron: "30 6 * * *"
+    - cron: "50 6 * * *"
+  workflow_dispatch:         # botón para lanzarlo a mano
 
 permissions:
   contents: write            # para guardar state.json en el repo
 
 concurrency:
   group: aviso-meritos
-  cancel-in-progress: false
+  cancel-in-progress: false  # si arranca el de respaldo, espera y luego sale solo
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 360     # máximo que permite GitHub (6 h)
     steps:
       - uses: actions/checkout@v4
 
@@ -26,16 +32,41 @@ jobs:
       - name: Instalar dependencias
         run: pip install requests
 
-      - name: Comprobar la web
+      - name: Revisar cada 5 minutos de 8:00 a 14:00 (Madrid)
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
-        run: python monitor.py
-
-      - name: Guardar estado
+          TZ: Europe/Madrid
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json || true
-          git diff --cached --quiet || (git commit -m "Actualiza estado [skip ci]" && git push)
+
+          INICIO=0800
+          FIN=1400
+          MANUAL=${{ github.event_name == 'workflow_dispatch' }}
+
+          while true; do
+            AHORA=$(date +%H%M)
+            if [ "$AHORA" -ge "$FIN" ] && [ "$MANUAL" != "true" ]; then
+              echo "Son las $(date +%H:%M): fin de la ventana de vigilancia."
+              break
+            fi
+            if [ "$AHORA" -ge "$INICIO" ] || [ "$MANUAL" = "true" ]; then
+              echo "=== Revisión $(date '+%d/%m %H:%M') ==="
+              python monitor.py || echo "La revisión ha fallado; se reintenta en 5 minutos."
+              git add state.json 2>/dev/null || true
+              if ! git diff --cached --quiet; then
+                git commit -m "Actualiza estado [skip ci]"
+                git pull --rebase -q || true
+                git push || echo "No se pudo guardar el estado; se reintenta luego."
+              fi
+            else
+              echo "Son las $(date +%H:%M): esperando a las 08:00."
+            fi
+            # Una ejecución manual solo revisa una vez
+            if [ "$MANUAL" = "true" ]; then break; fi
+            # Dormir hasta el siguiente múltiplo de 5 minutos
+            SEG=$(( (300 - $(date +%s) % 300) ))
+            sleep "$SEG"
+          done
