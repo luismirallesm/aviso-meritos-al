@@ -48,13 +48,14 @@ jobs:
 
           while true; do
             AHORA=$(date +%H%M)
-            if [ "$AHORA" -ge "$FIN" ] && [ "$MANUAL" != "true" ]; then
+            if [ "$AHORA" -ge "$FIN" ] && { [ "$MANUAL" != "true" ] || [ -n "$YA_REVISADO" ]; }; then
               echo "Son las $(date +%H:%M): fin de la ventana de vigilancia."
               break
             fi
             if [ "$AHORA" -ge "$INICIO" ] || [ "$MANUAL" = "true" ]; then
               echo "=== Revisión $(date '+%d/%m %H:%M') ==="
               python monitor.py || echo "La revisión ha fallado; se reintenta en 5 minutos."
+              YA_REVISADO=1
               git add state.json 2>/dev/null || true
               if ! git diff --cached --quiet; then
                 git commit -m "Actualiza estado [skip ci]"
@@ -64,8 +65,9 @@ jobs:
             else
               echo "Son las $(date +%H:%M): esperando a las 08:00."
             fi
-            # Una ejecución manual solo revisa una vez
-            if [ "$MANUAL" = "true" ]; then break; fi
+            # Lanzada a mano fuera de horario: solo una revisión.
+            # Lanzada a mano entre 8 y 14: se queda vigilando hasta las 14:00.
+            if [ "$MANUAL" = "true" ] && { [ "$(date +%H%M)" -lt "$INICIO" ] || [ "$(date +%H%M)" -ge "$FIN" ]; }; then break; fi
             # Dormir hasta el siguiente múltiplo de 5 minutos
             SEG=$(( (300 - $(date +%s) % 300) ))
             sleep "$SEG"
